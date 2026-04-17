@@ -1,0 +1,7 @@
+# Requires Python 3.12. MediaPipe 0.10.21 is the last release that ships
+# the legacy `mp.solutions` API used by cvzone; later releases and all
+# Python 3.13/3.14 wheels expose only mediapipe.tasks.
+mediapipe==0.10.21
+cvzone==1.6.1
+opencv-python==4.11.0.86
+numpy==1.26.4
