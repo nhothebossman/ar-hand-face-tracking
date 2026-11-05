@@ -39,10 +39,12 @@ SCREENSHOTS_DIR = os.path.join(BASE_DIR, "screenshots")
 YVL_OVERLAY_HEIGHT = 280
 
 # Visual modes (selected via number keys).
+MODE_PLAIN = 0  # default: camera + hand skeleton only, no effects
 MODE_TRAILS = 1
 MODE_FACE = 2
 MODE_COMBINED = 3
 MODE_NAMES = {
+    MODE_PLAIN: "Plain",
     MODE_TRAILS: "Trails",
     MODE_FACE: "Face Mesh",
     MODE_COMBINED: "Combined",
@@ -56,7 +58,7 @@ TRAIL_LEN_STEP = 5
 # Controls panel: lines shown in the H-toggleable overlay.
 CONTROL_LINES = [
     "Controls:",
-    "1/2/3  Trails / Face / Combined",
+    "0/1/2/3  Plain / Trails / Face / Combined",
     "C      Clear trails + canvas",
     "Up/Dn  Trail length",
     "K      Hand skeleton",
@@ -111,13 +113,14 @@ def _draw_controls_overlay(frame) -> None:
 
 
 def main() -> None:
-    cap = cv2.VideoCapture(0)
+    # DirectShow: the default MSMF backend can hang for a long time on open (Windows).
+    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
     if not cap.isOpened():
         raise RuntimeError("Could not open webcam (index 0).")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 
-    hand_detector = HandDetector(detectionCon=0.7, maxHands=2)
+    hand_detector = HandDetector(detectionCon=0.7, maxHands=2, modelComplexity=0)
     trail_renderer = TrailRenderer(max_hands=2)
     paint_canvas = PaintCanvas(max_hands=2)
     energy_ball_on = True
@@ -141,7 +144,7 @@ def main() -> None:
         min_tracking_confidence=0.5,
     )
 
-    mode = MODE_COMBINED
+    mode = MODE_PLAIN
     show_controls = True
     show_hand_skeleton = True
     # Index-only is exposed on TrailRenderer; this variable mirrors it for
@@ -175,6 +178,8 @@ def main() -> None:
             if "Fist" in gestures:
                 trail_renderer.clear()
 
+            plain = mode == MODE_PLAIN
+
             # Always update trail history so it stays fresh across mode
             # switches; only render it in trail-visible modes.
             trail_renderer.update(hands)
@@ -186,19 +191,22 @@ def main() -> None:
             frame = paint_canvas.render(frame)
 
             # Two-hand energy ball.
-            if energy_ball_on:
+            if energy_ball_on and not plain:
                 frame = render_energy_ball(frame, hands, is_palm_facing)
 
             # Face mesh — always run so the HUD can use landmarks even when
             # the mesh tesselation is hidden (mode 1 / trails-only).
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            rgb.flags.writeable = False
-            face_results = face_mesh.process(rgb)
-            rgb.flags.writeable = True
+            face_landmarks_all = None
+            if not plain:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                rgb.flags.writeable = False
+                face_results = face_mesh.process(rgb)
+                rgb.flags.writeable = True
+                face_landmarks_all = face_results.multi_face_landmarks
 
             if mode in (MODE_FACE, MODE_COMBINED):
-                if face_results.multi_face_landmarks:
-                    for face_landmarks in face_results.multi_face_landmarks:
+                if face_landmarks_all:
+                    for face_landmarks in face_landmarks_all:
                         mp_drawing.draw_landmarks(
                             image=frame,
                             landmark_list=face_landmarks,
@@ -212,7 +220,8 @@ def main() -> None:
                         )
 
             # Cinematic vignette before any HUD text so text stays readable.
-            frame = apply_vignette(frame, vignette_mask)
+            if not plain:
+                frame = apply_vignette(frame, vignette_mask)
 
             # FPS
             now = time.time()
@@ -256,7 +265,7 @@ def main() -> None:
                 _draw_controls_overlay(frame)
 
             # YVL gesture triggers a side-panel image overlay.
-            if yvl_overlay is not None and "YVL" in gestures:
+            if yvl_overlay is not None and "YVL" in gestures and not plain:
                 fh, fw = frame.shape[:2]
                 oh, ow = yvl_overlay.shape[:2]
                 x0 = fw - ow - 20
@@ -282,11 +291,8 @@ def main() -> None:
                     )
 
             # Iron Man HUD overlay (rendered after vignette, before text).
-            frame = hud.render(
-                frame,
-                face_results.multi_face_landmarks,
-                fps=fps,
-            )
+            if not plain:
+                frame = hud.render(frame, face_landmarks_all, fps=fps)
 
             # Gesture HUD: one line per detected hand, anchored bottom-left.
             h_frame = frame.shape[0]
@@ -331,6 +337,8 @@ def main() -> None:
 
             if ascii_key == ord("q"):
                 break
+            elif ascii_key == ord("0"):
+                mode = MODE_PLAIN
             elif ascii_key == ord("1"):
                 mode = MODE_TRAILS
             elif ascii_key == ord("2"):
